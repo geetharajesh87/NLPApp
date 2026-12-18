@@ -75,7 +75,7 @@ def test_grade_uses_cross_encoder_relevance():
     assert [x['relevance'] for x in grades] == [.8,.2]
     assert engine.nli.pairs[0] == ([('first','query'),('second','query')],True)
 
-def test_verify_preserves_citations_and_records_best_chunk():
+def test_verify_checks_only_the_cited_source_and_records_chunk():
     engine = Engine.__new__(Engine)
     engine.nli = MockCrossEncoder([[[.1,.7,.2],[.1,.9,.0]]])
     evidence = [
@@ -88,14 +88,37 @@ def test_verify_preserves_citations_and_records_best_chunk():
     assert score == 1
     assert checks == [{
         'claim':'Supported statement [1].',
-        'entailment':.9,
+        'entailment':.7,
         'supported':True,
-        'supporting_chunk_id':'chunk-2',
+        'supporting_chunk_id':'chunk-1',
+        'citation_checks':[{
+            'citation':'[1]',
+            'chunk_id':'chunk-1',
+            'entailment':.7,
+            'supported':True,
+        }],
+        'verified_claim':'Supported statement [1].',
     }]
     assert engine.nli.pairs[0] == (
-        [('first evidence','Supported statement .'),('second evidence','Supported statement .')],
+        [('first evidence','Supported statement .')],
         True,
     )
+
+def test_verify_does_not_use_uncited_supporting_chunk():
+    engine = Engine.__new__(Engine)
+    engine.nli = MockCrossEncoder([[[.1,.2,.7]]])
+    evidence = [
+        {'id':'chunk-1','text':'cited but unsupported evidence'},
+        {'id':'chunk-2','text':'uncited supporting evidence'},
+    ]
+
+    score, checks = engine.verify('Statement [1].',evidence)
+
+    assert score == 0
+    assert checks[0]['supported'] is False
+    assert checks[0]['supporting_chunk_id'] is None
+    assert checks[0]['citation_checks'][0]['chunk_id'] == 'chunk-1'
+    assert engine.nli.pairs[0] == ([('cited but unsupported evidence','Statement .')],True)
 
 def test_filtered_answer_keeps_citations(monkeypatch):
     engine = Engine.__new__(Engine)
@@ -118,6 +141,31 @@ def test_filtered_answer_keeps_citations(monkeypatch):
     assert result['answer'] == 'Supported statement [1].'
     assert result['claims'][0]['supporting_chunk_id'] == 'chunk-1'
 
+def test_run_removes_citations_not_supported_by_their_sources(monkeypatch):
+    engine = Engine.__new__(Engine)
+    engine.nli = MockCrossEncoder([
+        [[.1,.8,.1],[.1,.9,.0]],
+        [[.1,.2,.7],[.1,.9,.0]],
+    ])
+    evidence = [
+        {'id':'chunk-1','text':'unrelated evidence one','metadata':{'source':'one.pdf','page':1},'similarity':.5},
+        {'id':'chunk-2','text':'supporting evidence two','metadata':{'source':'two.pdf','page':1},'similarity':.5},
+    ]
+    monkeypatch.setattr(engine,'retrieve',lambda query,k:evidence)
+    monkeypatch.setattr(engine,'llm',lambda prompt,model:'Supported statement [1][2].')
+
+    result = engine.run('question',retries=0)
+
+    assert result['answer'] == 'Supported statement [2].'
+    assert result['claims'][0]['citation_checks'] == [
+        {'citation':'[1]','chunk_id':'chunk-1','entailment':.2,'supported':False},
+        {'citation':'[2]','chunk_id':'chunk-2','entailment':.9,'supported':True},
+    ]
+    assert engine.nli.pairs[1][0] == [
+        ('unrelated evidence one','Supported statement .'),
+        ('supporting evidence two','Supported statement .'),
+    ]
+
 def test_audit_csv_includes_chunk_ids_and_relevance():
     result = {
         'question':'q','confidence':'Low','groundedness':0,'retry_count':0,
@@ -129,6 +177,8 @@ def test_audit_csv_includes_chunk_ids_and_relevance():
         'claims':[{
             'claim':'Claim [1].','entailment':.8,'supported':True,
             'supporting_chunk_id':'chunk-1',
+            'verified_claim':'Claim [1].',
+            'citation_checks':[{'citation':'[1]','chunk_id':'chunk-1','entailment':.8,'supported':True}],
         }],
     }
 
@@ -136,3 +186,4 @@ def test_audit_csv_includes_chunk_ids_and_relevance():
 
     assert 'chunk_id' in audit and 'relevance' in audit
     assert 'supporting_chunk_id' in audit and 'chunk-1' in audit
+    assert 'citation_checks' in audit and 'verified_claim' in audit

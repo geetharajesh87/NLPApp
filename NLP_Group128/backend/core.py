@@ -100,14 +100,48 @@ class Engine:
         for claim in claims:
             # NLI model class order is contradiction, entailment, neutral for this model.
             nli_claim = re.sub(r'\[\d+\]','',claim).strip()
-            scores = self.nli.predict([(e['text'],nli_claim) for e in evidence],apply_softmax=True)
-            best_index = max(range(len(evidence)),key=lambda i: float(scores[i][1]))
-            best = float(scores[best_index][1])
+            references = list(dict.fromkeys(int(n) for n in re.findall(r'\[(\d+)\]',claim)))
+            valid_references = [n for n in references if 1 <= n <= len(evidence)]
+            reference_scores = {}
+            if valid_references:
+                scores = self.nli.predict(
+                    [(evidence[n-1]['text'],nli_claim) for n in valid_references],
+                    apply_softmax=True,
+                )
+                reference_scores = {
+                    n: float(row[1]) for n,row in zip(valid_references,scores)
+                }
+            citation_checks = [
+                {
+                    'citation':f'[{n}]',
+                    'chunk_id':evidence[n-1]['id'] if n in reference_scores else None,
+                    'entailment':round(reference_scores.get(n,0.0),3),
+                    'supported':reference_scores.get(n,0.0)>=.60,
+                }
+                for n in references
+            ]
+            supported_references = {
+                n for n,score in reference_scores.items() if score>=.60
+            }
+            supporting_reference = max(
+                supported_references,
+                key=lambda n: reference_scores[n],
+                default=None,
+            )
+            verified_claim = re.sub(
+                r'\[(\d+)\]',
+                lambda match: match.group(0) if int(match.group(1)) in supported_references else '',
+                claim,
+            )
+            verified_claim = re.sub(r'\s+([.!?,;:])',r'\1',verified_claim).strip()
+            best = max(reference_scores.values(),default=0.0)
             checks.append({
                 'claim':claim,
                 'entailment':round(best,3),
-                'supported':best>=.60,
-                'supporting_chunk_id':evidence[best_index]['id'],
+                'supported':bool(supported_references),
+                'supporting_chunk_id':evidence[supporting_reference-1]['id'] if supporting_reference else None,
+                'citation_checks':citation_checks,
+                'verified_claim':verified_claim if supported_references else '',
             })
         return round(sum(x['supported'] for x in checks)/len(checks),3), checks
 
@@ -144,10 +178,13 @@ class Engine:
                 draft=self.llm(prompt,model)
                 score,checks=self.verify(draft,evidence)
                 emit('VERIFY',f'Claim support ratio {score:.0%}')
-                if score<1.0:
-                    supported=[c['claim'] for c in checks if c['supported']]
+                citation_changes=any(
+                    c['supported'] and c['claim']!=c['verified_claim'] for c in checks
+                )
+                if score<1.0 or citation_changes:
+                    supported=[c['verified_claim'] for c in checks if c['supported']]
                     answer='\n'.join(supported) if supported else 'Insufficient evidence in the uploaded documents.'
-                    emit('FILTER','Removed claims not supported by NLI threshold')
+                    emit('FILTER','Removed unsupported claims or citations')
                 else: answer=draft
             except requests.RequestException as exc:
                 answer='LLM unavailable. Start Ollama and pull the configured model.'; score=0.; checks=[]
@@ -161,6 +198,10 @@ def audit_csv(result):
     for key in ('question','confidence','groundedness','retry_count','filtered_ratio','elapsed_seconds'): writer.writerow([key,result[key]])
     writer.writerow([]);writer.writerow(['attempt','query','chunk_id','source','page','similarity','relevance','grade'])
     for x in result['grades']: writer.writerow([x['attempt'],x['query'],x['id'],x['metadata']['source'],x['metadata']['page'],x['similarity'],x['relevance'],x['grade']])
-    writer.writerow([]);writer.writerow(['claim','entailment','supported','supporting_chunk_id'])
-    for x in result['claims']: writer.writerow([x['claim'],x['entailment'],x['supported'],x['supporting_chunk_id']])
+    writer.writerow([]);writer.writerow(['claim','verified_claim','entailment','supported','supporting_chunk_id','citation_checks'])
+    for x in result['claims']:
+        writer.writerow([
+            x['claim'],x.get('verified_claim',''),x['entailment'],x['supported'],
+            x['supporting_chunk_id'],json.dumps(x.get('citation_checks',[]),ensure_ascii=False),
+        ])
     return out.getvalue()
