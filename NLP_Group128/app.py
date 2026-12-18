@@ -10,7 +10,7 @@ with st.sidebar:
     st.header('Ingest evidence')
     files=st.file_uploader('PDF, TXT, PNG, JPG',type=['pdf','txt','png','jpg','jpeg'],accept_multiple_files=True)
     retries=st.slider('Maximum query rewrites',1,3,2)
-    threshold=st.slider('Relevance cosine threshold',0.1,0.9,0.35,0.05)
+    threshold=st.slider('Cross-encoder relevance threshold',0.1,0.9,0.6,0.05)
     k=st.slider('Top-k',2,12,5)
     model=st.text_input('Ollama model','llama3.1:8b')
     if st.button('Index uploaded files',type='primary'):
@@ -37,10 +37,10 @@ if 'result' in st.session_state:
         st.write(r['answer']);st.write('Evidence sources');st.json(r['sources'])
     with right:
         st.subheader('Self-Correction & Grading Audit Log')
-        st.write('State transitions');st.dataframe(r['events'],use_container_width=True)
-        st.write('Chunk relevance');st.dataframe([{'source':x['metadata']['source'],'page':x['metadata']['page'],'similarity':x['similarity'],'grade':x['grade'],'attempt':x['attempt']} for x in r['grades']],use_container_width=True)
+        st.write('State transitions');st.dataframe(r['events'])
+        st.write('Chunk relevance');st.dataframe([{'chunk_id':x['id'],'source':x['metadata']['source'],'page':x['metadata']['page'],'similarity':x['similarity'],'relevance':x['relevance'],'grade':x['grade'],'attempt':x['attempt']} for x in r['grades']])
         st.write('Rewritten queries');st.write(r['rewrites'] or 'None')
-        st.write('Claim checks');st.dataframe(r['claims'],use_container_width=True)
+        st.write('Claim checks');st.dataframe(r['claims'])
         st.metric('Filtered ratio',f"{r['filtered_ratio']:.0%}")
     st.download_button('Download JSON audit',json.dumps(r,indent=2),file_name='audit.json',mime='application/json')
     st.download_button('Download CSV audit',audit_csv(r),file_name='audit.csv',mime='text/csv')

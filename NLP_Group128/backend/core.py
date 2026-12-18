@@ -68,23 +68,33 @@ class Engine:
         r.raise_for_status()
         return r.json()['response'].strip()
 
-    def grade(self, query, chunks, threshold=.35):
-        # Cross-encoder NLI checks claim support later; relevance uses embedding cosine.
-        return [dict(c,grade='Relevant' if c['similarity']>=threshold else 'Irrelevant') for c in chunks]
+    def grade(self, query, chunks, threshold=.6):
+        if not chunks: return []
+        scores = self.nli.predict([(c['text'],query) for c in chunks],apply_softmax=True)
+        return [
+            dict(c,relevance=round(float(row[1]),4),grade='Relevant' if float(row[1])>=threshold else 'Irrelevant')
+            for c,row in zip(chunks,scores)
+        ]
 
     def verify(self, answer, evidence):
         claims = [s.strip() for s in re.split(r'(?<=[.!?])\s+|\n+',answer) if len(s.strip())>12]
-        claims = [re.sub(r'\[\d+\]','',c).strip() for c in claims]
         if not claims or not evidence: return 0.0, []
         checks=[]
         for claim in claims:
             # NLI model class order is contradiction, entailment, neutral for this model.
-            scores = self.nli.predict([(e['text'],claim) for e in evidence],apply_softmax=True)
-            best = max(float(row[1]) for row in scores)
-            checks.append({'claim':claim,'entailment':round(best,3),'supported':best>=.60})
+            nli_claim = re.sub(r'\[\d+\]','',claim).strip()
+            scores = self.nli.predict([(e['text'],nli_claim) for e in evidence],apply_softmax=True)
+            best_index = max(range(len(evidence)),key=lambda i: float(scores[i][1]))
+            best = float(scores[best_index][1])
+            checks.append({
+                'claim':claim,
+                'entailment':round(best,3),
+                'supported':best>=.60,
+                'supporting_chunk_id':evidence[best_index]['id'],
+            })
         return round(sum(x['supported'] for x in checks)/len(checks),3), checks
 
-    def run(self, query, retries=2, k=5, threshold=.35, model='llama3.1:8b', callback=None):
+    def run(self, query, retries=2, k=5, threshold=.6, model='llama3.1:8b', callback=None):
         started=time.time(); original=query; events=[]; grades=[]; rewrites=[]; evidence=[]
         def emit(node, detail):
             event={'node':node,'detail':detail,'time':round(time.time()-started,2)}
@@ -132,8 +142,8 @@ def audit_csv(result):
     out=io.StringIO(); writer=csv.writer(out)
     writer.writerow(['metric','value']);
     for key in ('question','confidence','groundedness','retry_count','filtered_ratio','elapsed_seconds'): writer.writerow([key,result[key]])
-    writer.writerow([]);writer.writerow(['attempt','query','source','page','similarity','grade'])
-    for x in result['grades']: writer.writerow([x['attempt'],x['query'],x['metadata']['source'],x['metadata']['page'],x['similarity'],x['grade']])
-    writer.writerow([]);writer.writerow(['claim','entailment','supported'])
-    for x in result['claims']: writer.writerow([x['claim'],x['entailment'],x['supported']])
+    writer.writerow([]);writer.writerow(['attempt','query','chunk_id','source','page','similarity','relevance','grade'])
+    for x in result['grades']: writer.writerow([x['attempt'],x['query'],x['id'],x['metadata']['source'],x['metadata']['page'],x['similarity'],x['relevance'],x['grade']])
+    writer.writerow([]);writer.writerow(['claim','entailment','supported','supporting_chunk_id'])
+    for x in result['claims']: writer.writerow([x['claim'],x['entailment'],x['supported'],x['supporting_chunk_id']])
     return out.getvalue()
