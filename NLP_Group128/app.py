@@ -8,7 +8,7 @@ st.caption('Self-corrective cybersecurity threat intelligence retrieval')
 def engine(): return Engine()
 with st.sidebar:
     st.header('Ingest evidence')
-    files=st.file_uploader('PDF, TXT, PNG, JPG',type=['pdf','txt','png','jpg','jpeg'],accept_multiple_files=True)
+    files=st.file_uploader('PDF, TXT, CSV, PNG, JPG',type=['pdf','txt','csv','png','jpg','jpeg'],accept_multiple_files=True)
     retries=st.slider('Maximum query rewrites',1,3,2)
     threshold=st.slider('Cross-encoder relevance threshold',0.1,0.9,0.6,0.05)
     k=st.slider('Top-k',2,12,5)

@@ -15,6 +15,48 @@ def test_chunks_overlap():
     assert len(chunks)==3
     assert chunks[0].split()[-100:]==chunks[1].split()[:100]
 
+def test_extract_csv_preserves_headers_and_quoted_values():
+    data = b'\xef\xbb\xbfCVE,Description\nCVE-2025-1234,"An issue, with a comma"\n'
+
+    extracted = Engine.__new__(Engine).extract('records.csv',data)
+
+    assert extracted == [(1,'Row 2: CVE: CVE-2025-1234; Description: An issue, with a comma')]
+
+def test_ingest_indexes_short_csv_rows():
+    class Embedder:
+        def encode(self, documents, normalize_embeddings):
+            class Vectors(list):
+                def tolist(self):
+                    return list(self)
+
+            return Vectors([[0.1,0.2] for _ in documents])
+
+    class Collection:
+        def upsert(self, **kwargs):
+            self.values = kwargs
+
+    engine = Engine.__new__(Engine)
+    engine.embedder = Embedder()
+    engine.collection = Collection()
+
+    count = engine.ingest('records.csv',b'Name,Status\nCVE-1,Open\n')
+
+    assert count == 1
+    assert 'Name: CVE-1' in engine.collection.values['documents'][0]
+    assert 'Status: Open' in engine.collection.values['documents'][0]
+
+def test_extract_csv_requires_named_headers():
+    import pytest
+
+    with pytest.raises(ValueError,match='header row'):
+        Engine.__new__(Engine).extract('records.csv',b',Value\nx,y\n')
+
+def test_extract_reports_unsupported_filename():
+    import pytest
+
+    with pytest.raises(ValueError,match=r'notes\.rtf.*PDF, TXT, CSV'):
+        Engine.__new__(Engine).extract('notes.rtf',b'content')
+
 def test_audit():
     r={'question':'q','confidence':'Low','groundedness':0,'retry_count':0,'filtered_ratio':0,'elapsed_seconds':1,'grades':[],'claims':[]}
     assert 'filtered_ratio' in audit_csv(r)

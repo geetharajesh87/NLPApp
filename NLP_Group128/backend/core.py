@@ -34,21 +34,38 @@ class Engine:
             return pages
         if ext == '.txt':
             return [(1, data.decode('utf-8', errors='replace'))]
+        if ext == '.csv':
+            reader = csv.DictReader(io.StringIO(data.decode('utf-8-sig')))
+            if not reader.fieldnames or any(not name.strip() for name in reader.fieldnames):
+                raise ValueError('CSV files must include a header row with named columns')
+            rows = []
+            for row_number, row in enumerate(reader, start=2):
+                fields = [
+                    f'{name}: {value.strip()}'
+                    for name, value in row.items()
+                    if name is not None and value is not None and value.strip()
+                ]
+                if fields:
+                    rows.append(f'Row {row_number}: ' + '; '.join(fields))
+            return [(1, '\n'.join(rows))]
         if ext in ('.png','.jpg','.jpeg'):
             return [(1, pytesseract.image_to_string(Image.open(io.BytesIO(data)).convert('RGB')))]
-        raise ValueError('Unsupported file type')
+        raise ValueError(
+            f'Unsupported file type for "{name}". Supported formats: PDF, TXT, CSV, PNG, JPG, JPEG.'
+        )
 
     @staticmethod
-    def chunks(text, size=500, overlap=100):
+    def chunks(text, size=500, overlap=100, min_words=12):
         words = text.split()
         step = size-overlap
-        return [' '.join(words[i:i+size]) for i in range(0,len(words),step) if len(words[i:i+size]) >= 12]
+        return [' '.join(words[i:i+size]) for i in range(0,len(words),step) if len(words[i:i+size]) >= min_words]
 
     def ingest(self, name, data):
         docs, ids, metas = [], [], []
         digest = __import__('hashlib').sha256(data).hexdigest()[:16]
         for page, text in self.extract(name,data):
-            for j, chunk in enumerate(self.chunks(text)):
+            min_words = 1 if Path(name).suffix.lower() == '.csv' else 12
+            for j, chunk in enumerate(self.chunks(text,min_words=min_words)):
                 ids.append(f'{digest}:{page}:{j}')
                 docs.append(chunk)
                 metas.append({'source':name,'page':page,'chunk':j})
